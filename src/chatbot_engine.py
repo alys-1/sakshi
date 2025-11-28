@@ -1,5 +1,5 @@
 """
-Conversational chatbot engine combining RF predictions with external APIs and LLM.
+Conversational chatbot engine combining KNN predictions with external APIs and LLM.
 """
 
 import os
@@ -13,12 +13,11 @@ from groq import Groq
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# ✅ FIX: Load API keys properly with fallback
+# Load API keys
 TOMTOM_API_KEY = os.getenv("TOMTOM_API_KEY")
 OWM_API_KEY = os.getenv("OWM_API_KEY")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 
-# Validate critical keys
 if not GROQ_API_KEY:
     logger.warning("⚠️ GROQ_API_KEY not set - conversational responses will be disabled")
     groq_client = None
@@ -27,22 +26,37 @@ else:
 
 
 class ChatbotEngine:
-    """Enhances RF predictions with real-time APIs and LLM reasoning."""
+    """Enhances KNN predictions with real-time APIs and LLM reasoning."""
     
-    def __init__(self):
+    def __init__(self, api_key=None):
+        """Initialize chatbot with Groq API and KNN predictor."""
+        self.api_key = api_key or os.getenv('GROQ_API_KEY')
+        
+        if not self.api_key:
+            raise ValueError("GROQ_API_KEY not found in environment variables")
+        
+        self.client = Groq(api_key=self.api_key)
+        self.model = "llama-3.3-70b-versatile"
+        
+        # ✅ CHANGED: Import KNN predictor instead of RF
+        try:
+            from src.predict_knn import KNNTrafficPredictor
+            self.predictor = KNNTrafficPredictor(model_type='new_severity_logical')
+            logger.info("✅ KNN predictor loaded for chatbot")
+        except Exception as e:
+            logger.warning(f"⚠️ Could not load KNN predictor: {e}")
+            self.predictor = None
+
         self.tomtom_key = TOMTOM_API_KEY
         self.owm_key = OWM_API_KEY
         self.has_external_apis = bool(TOMTOM_API_KEY and OWM_API_KEY)
         
         if not self.has_external_apis:
-            logger.warning("⚠️ External API keys not configured - using RF model only")
-        
-    # ===== EXTERNAL API CALLS =====
+            logger.warning("⚠️ External API keys not configured - using KNN model only")
     
     def get_real_time_traffic(self, lat: float, lon: float) -> Dict:
         """Fetch current traffic from TomTom Flow API."""
         if not self.tomtom_key:
-            logger.debug("TomTom API key not configured, skipping real-time traffic")
             return {"current_speed": None, "free_flow_speed": None, "confidence": 0}
         
         try:
@@ -58,46 +72,9 @@ class ChatbotEngine:
                 "free_flow_speed": seg.get("freeFlowSpeed", 1),
                 "confidence": seg.get("confidence", 0.5)
             }
-        except requests.exceptions.HTTPError as e:
-            logger.warning(f"TomTom API HTTP error: {e.response.status_code}")
+        except Exception as e:
+            logger.warning(f"Traffic API error: {e}")
             return {"current_speed": None, "free_flow_speed": None, "confidence": 0}
-        except Exception as e:
-            logger.warning(f"TomTom API error: {e}")
-            return {"current_speed": None, "free_flow_speed": None, "confidence": 0}
-    
-    def get_nearby_pois(self, lat: float, lon: float, category: str = "7315", radius: int = 1000) -> list:
-        """Fetch nearby POIs from TomTom."""
-        if not self.tomtom_key:
-            return []
-        
-        try:
-            url = "https://api.tomtom.com/search/2/nearbySearch/.json"
-            params = {
-                "lat": lat, "lon": lon, "radius": radius,
-                "categorySet": category, "key": self.tomtom_key
-            }
-            response = requests.get(url, params=params, timeout=6)
-            response.raise_for_status()
-            return response.json().get("results", [])
-        except Exception as e:
-            logger.warning(f"POI API error: {e}")
-            return []
-    
-    def get_incidents(self, lat: float, lon: float, delta: float = 0.02) -> list:
-        """Fetch traffic incidents from TomTom."""
-        if not self.tomtom_key:
-            return []
-        
-        try:
-            url = "https://api.tomtom.com/traffic/services/5/incidentsDetails"  # ✅ Fixed endpoint
-            bbox = f"{lon-delta},{lat-delta},{lon+delta},{lat+delta}"
-            params = {"bbox": bbox, "key": self.tomtom_key}
-            response = requests.get(url, params=params, timeout=6)
-            response.raise_for_status()
-            return response.json().get("incidents", [])
-        except Exception as e:
-            logger.warning(f"Incidents API error: {e}")
-            return []
     
     def get_weather(self, lat: float, lon: float) -> Dict:
         """Fetch current weather from OpenWeatherMap."""
@@ -110,57 +87,80 @@ class ChatbotEngine:
             response = requests.get(url, params=params, timeout=6)
             response.raise_for_status()
             data = response.json()
+            
             return {
-                "temp": data["main"]["temp"],
-                "condition": data["weather"][0]["description"],
-                "humidity": data["main"]["humidity"]
+                "condition": data.get("weather", [{}])[0].get("main", "Unknown"),
+                "description": data.get("weather", [{}])[0].get("description", ""),
+                "temp": data.get("main", {}).get("temp"),
+                "humidity": data.get("main", {}).get("humidity"),
+                "wind_speed": data.get("wind", {}).get("speed")
             }
         except Exception as e:
             logger.warning(f"Weather API error: {e}")
             return {}
     
-    # ===== MERGE RF PREDICTIONS WITH REAL-TIME DATA =====
+    def get_incidents(self, lat: float, lon: float, delta: float = 0.02) -> list:
+        """Fetch traffic incidents from TomTom."""
+        if not self.tomtom_key:
+            return []
+        
+        try:
+            url = "https://api.tomtom.com/traffic/services/5/incidentsDetails"
+            bbox = f"{lon-delta},{lat-delta},{lon+delta},{lat+delta}"
+            params = {"bbox": bbox, "key": self.tomtom_key}
+            response = requests.get(url, params=params, timeout=6)
+            response.raise_for_status()
+            return response.json().get("incidents", [])
+        except Exception as e:
+            logger.warning(f"Incidents API error: {e}")
+            return []
     
-    def merge_insights(self, rf_result: Dict, lat: float, lon: float, mode: str) -> Dict:
-        """Combine RF model predictions with real-time external data."""
+    def merge_insights(self, knn_result: Dict, lat: float, lon: float, mode: str) -> Dict:
+        """
+        Combine KNN model predictions with real-time external data.
         
-        logger.info("🔄 Enriching RF predictions with real-time data...")
+        Args:
+            knn_result: Result from KNN predictor
+            lat: Latitude
+            lon: Longitude
+            mode: Travel mode (drive/walk/deliver)
+        """
+        logger.info("🔄 Enriching KNN predictions with real-time data...")
         
-        # Fetch external data (gracefully handle failures)
+        # Fetch external data
         real_traffic = self.get_real_time_traffic(lat, lon)
-        restaurants = self.get_nearby_pois(lat, lon, category="7315", radius=1000)
         incidents = self.get_incidents(lat, lon)
         weather = self.get_weather(lat, lon)
         
-        # Extract RF predictions
-        rf_zone = rf_result['insights']['zone_classification']
-        rf_traffic = rf_result['insights']['traffic_stats']
-        rf_scores = rf_result['insights']['scores']
-        rf_hourly = rf_result['hourly_forecast']
+        # Extract KNN predictions
+        knn_zone = knn_result['insights']['zone_classification']
+        knn_traffic = knn_result['insights'].get('traffic_stats', {})
+        knn_scores = knn_result['insights']['scores']
+        knn_hourly = knn_result['hourly_forecast']
         
         # Get current hour prediction
         current_hour = datetime.now().hour
-        current_prediction = next((h for h in rf_hourly if h['hour'] == current_hour), rf_hourly[0])
+        current_prediction = next((h for h in knn_hourly if h['hour'] == current_hour), knn_hourly[0])
         
-        # ✅ Use RF predictions as fallback when external APIs fail
+        # Use real-time data if available, otherwise fallback to KNN
         predicted_speed = real_traffic['current_speed'] if real_traffic['current_speed'] else current_prediction['current_speed']
         predicted_free_flow = real_traffic['free_flow_speed'] if real_traffic['free_flow_speed'] else current_prediction['free_flow_speed']
         
         # Merge into unified context
         merged = {
-            # RF Model predictions
-            "predicted_zone": rf_zone['primary'],
-            "zone_vibe": rf_zone['vibe'],
-            "zone_category": rf_zone['sub_category'],
-            "avg_congestion": rf_traffic['avg_congestion'],
-            "morning_congestion": rf_traffic['morning_congestion'],
-            "evening_congestion": rf_traffic['evening_congestion'],
-            "walkability": rf_scores['walkability_score'],
-            "nightlife": rf_scores['nightlife_score'],
-            "parking_ease": rf_scores['parking_ease_score'],
-            "family_friendliness": rf_scores['family_friendliness'],
+            # KNN Model predictions
+            "predicted_zone": knn_zone['primary'],
+            "zone_vibe": knn_zone['vibe'],
+            "zone_category": knn_zone['sub_category'],
+            "avg_congestion": knn_traffic.get('avg_congestion', 0),
+            "morning_congestion": knn_traffic.get('morning_congestion', 0),
+            "evening_congestion": knn_traffic.get('evening_congestion', 0),
+            "walkability": knn_scores['walkability_score'],
+            "nightlife": knn_scores['nightlife_score'],
+            "parking_ease": knn_scores['parking_ease_score'],
+            "family_friendliness": knn_scores['family_friendliness'],
             
-            # Current hour prediction (from RF model)
+            # Current hour prediction (from KNN model)
             "current_hour": current_hour,
             "current_severity": current_prediction['severity'],
             "predicted_congestion": current_prediction['congestion_ratio'],
@@ -169,19 +169,21 @@ class ChatbotEngine:
             "current_speed": predicted_speed,
             "free_flow_speed": predicted_free_flow,
             "speed_ratio": predicted_speed / max(1, predicted_free_flow),
-            "nearby_restaurants": len(restaurants),
             "active_incidents": len(incidents),
             "incident_details": [
                 {"type": inc.get("properties", {}).get("iconCategory"), 
                  "delay": inc.get("properties", {}).get("delay", 0)}
-                for inc in incidents[:3]  # Top 3
+                for inc in incidents[:3]
             ],
             "weather": weather,
             
             # Context
             "mode": mode,
-            "location": rf_result['location'],
-            "data_sources": self._get_active_sources(real_traffic, weather, incidents)
+            "location": knn_result['location'],
+            "data_sources": self._get_active_sources(real_traffic, weather, incidents),
+            
+            # Similar locations from KNN
+            "similar_locations": knn_result.get('similar_locations', [])
         }
         
         logger.info(f"✅ Merged insights: Zone={merged['predicted_zone']}, Severity={merged['current_severity']}")
@@ -189,113 +191,151 @@ class ChatbotEngine:
     
     def _get_active_sources(self, real_traffic, weather, incidents) -> list:
         """Track which data sources are active."""
-        sources = ["RF Model (Trained on 150 locations)"]
+        sources = ["KNN Model"]
+        
         if real_traffic.get('current_speed'):
-            sources.append("TomTom Real-Time Traffic")
+            sources.append("TomTom Traffic")
         if weather:
             sources.append("OpenWeatherMap")
         if incidents:
-            sources.append("TomTom Incidents")
+            sources.append("Traffic Incidents")
+        
         return sources
     
-    # ===== LLM CONVERSATION (Enhanced) =====
-    
-    def generate_conversational_response(self, merged_insights: Dict, user_question: str) -> Dict:
-        """Use GROQ LLM to generate human-friendly answer."""
+    def generate_conversational_response(self, prediction_result, user_question):
+        """
+        Generate conversational response using Groq LLM based on KNN prediction.
         
-        # ✅ Fallback if LLM unavailable
-        if not groq_client:
-            return self._generate_fallback_response(merged_insights, user_question)
-        
-        # Build enhanced prompt
-        prompt = self._build_conversational_prompt(merged_insights, user_question)
-        
+        Args:
+            prediction_result: Dict from KNN prediction
+            user_question: User's question string
+            
+        Returns:
+            dict: Response with answer and metadata
+        """
         try:
-            chat_completion = groq_client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
-                messages=[
-                    {
-                        "role": "system", 
-                        "content": (
-                            "You are a friendly urban mobility assistant. "
-                            "Provide natural, conversational answers in 2-4 sentences. "
-                            "Use emojis occasionally. Be helpful and specific. "
-                            "Focus on what matters to the user based on their question."
-                        )
-                    },
-                    {"role": "user", "content": prompt}
-                ],
+            # Extract relevant data from KNN prediction
+            location = prediction_result.get('location', 'Unknown')
+            prediction = prediction_result.get('prediction', {})
+            severity = prediction.get('severity', 'UNKNOWN')
+            severity_score = prediction.get('severity_score', 0)
+            
+            insights = prediction_result.get('insights', {})
+            zone = insights.get('zone_classification', {})
+            lifestyle = insights.get('lifestyle_insights', {})
+            scores = insights.get('scores', {})
+            
+            poi_summary = prediction_result.get('poi_summary', {})
+            
+            # ✅ Build context from KNN prediction
+            context = f"""
+Location: {location}
+
+Traffic Prediction (KNN Model):
+- Severity: {severity} ({severity_score:.2f}/4.0)
+- Model: K-Nearest Neighbors based on POI similarity
+
+Area Information:
+- Zone Type: {zone.get('primary', 'Unknown')}
+- Category: {zone.get('sub_category', 'Unknown')}
+- Vibe: {zone.get('vibe', '')}
+
+POI Summary:
+- Total POIs: {poi_summary.get('total_pois', 0)}
+
+Lifestyle Insights:
+- Best For: {', '.join(lifestyle.get('best_for', []))}
+- Ideal Times: {', '.join(lifestyle.get('ideal_times', []))}
+- Recommendations: {', '.join(lifestyle.get('recommendations', []))}
+
+Scores (0-10):
+- Walkability: {scores.get('walkability_score', 0):.1f}/10
+- Liveability: {scores.get('liveability_score', 0):.1f}/10
+- Business Friendliness: {scores.get('business_score', 0):.1f}/10
+- Safety: {scores.get('safety_score', 0):.1f}/10
+- Convenience: {scores.get('convenience_score', 0):.1f}/10
+
+Summary: {insights.get('summary', '')}
+"""
+
+            prompt = f"""
+You are a helpful assistant with expertise in traffic patterns, area insights, and travel recommendations.
+
+Based on the following information, answer the user's question clearly and informatively.
+
+{context}
+
+USER QUESTION: {user_question}
+
+Provide your answer:
+"""
+
+            completion = self.client.chat.completions.create(
+                model=self.model,
+                messages=[{"role": "user", "content": prompt}],
                 temperature=0.7,
-                max_tokens=300
+                max_tokens=500
             )
             
-            answer = chat_completion.choices[0].message.content.strip()
+            answer = completion.choices[0].message.content.strip()
             
             return {
                 "answer": answer,
                 "confidence": 0.85,
-                "sources": merged_insights['data_sources']
+                "sources": prediction_result.get('data_sources', [])
             }
             
         except Exception as e:
-            logger.error(f"LLM API error: {e}")
-            return self._generate_fallback_response(merged_insights, user_question)
+            logger.error(f"LLM error: {e}")
+            return self._generate_fallback_response(prediction_result, user_question)
     
     def _build_conversational_prompt(self, insights: Dict, question: str) -> str:
         """Build enhanced conversational prompt."""
         
-        # Extract key insights
-        zone = insights['predicted_zone']
-        vibe = insights['zone_vibe']
-        severity = insights['current_severity']
-        congestion = insights['predicted_congestion']
-        hour = insights['current_hour']
-        mode = insights['mode']
+        weather_info = ""
+        if insights.get('weather'):
+            w = insights['weather']
+            weather_info = f"Weather: {w.get('condition', 'Unknown')}, {w.get('temp', 'N/A')}°C"
         
-        # Build context based on question type
-        question_lower = question.lower()
+        incidents_info = ""
+        if insights['active_incidents'] > 0:
+            incidents_info = f"⚠️ {insights['active_incidents']} active traffic incidents nearby"
         
-        context = f"""You are helping someone in {insights['location']}.
+        return f"""You are a traffic prediction assistant using KNN (K-Nearest Neighbors) model.
 
-LOCATION CONTEXT:
-- Zone: {zone} {vibe}
+LOCATION INFO:
+- Area: {insights['predicted_zone']}
+- Vibe: {insights['zone_vibe']}
 - Category: {insights['zone_category']}
-- Current Time: {hour}:00
 
-CURRENT CONDITIONS (Hour {hour}):
-- Traffic Severity: {severity}
-- Congestion: {congestion:.0%}
-- Current Speed: {insights['current_speed']} km/h (typical: {insights['free_flow_speed']} km/h)
+CURRENT TRAFFIC (Hour {insights['current_hour']}):
+- Severity: {insights['current_severity']}
+- Congestion: {insights['predicted_congestion']:.0%}
+- Speed: {insights['current_speed']:.0f} km/h (free flow: {insights['free_flow_speed']:.0f} km/h)
+- Speed Ratio: {insights['speed_ratio']:.0%}
 
-LIFESTYLE SCORES:
+LIFESTYLE SCORES (0-10):
 - Walkability: {insights['walkability']}/10
-- Nightlife: {insights['nightlife']}/10
 - Parking Ease: {insights['parking_ease']}/10
-- Family Friendly: {insights['family_friendliness']}/10
-"""
+- Nightlife: {insights['nightlife']}/10
+- Family-Friendly: {insights['family_friendliness']}/10
 
-        # Add mode-specific context
-        if mode == "drive":
-            context += f"""
-DRIVING CONTEXT:
-- Morning Rush: {insights['morning_congestion']:.0%}
-- Evening Rush: {insights['evening_congestion']:.0%}
-- Active Incidents: {insights['active_incidents']}
-"""
-        elif mode == "walk":
-            context += f"""
-WALKING CONTEXT:
-- Walkability Score: {insights['walkability']}/10
-- Nearby Restaurants: {insights['nearby_restaurants']}
-"""
-        
-        # Add weather if available
-        if insights['weather']:
-            context += f"\nWEATHER: {insights['weather'].get('condition')}, {insights['weather'].get('temp')}°C\n"
-        
-        context += f"\nUSER QUESTION: {question}\n\nProvide a natural, helpful answer (2-4 sentences) addressing their specific question."
-        
-        return context
+TRAFFIC PATTERNS:
+- Morning Congestion: {insights['morning_congestion']:.0%}
+- Evening Congestion: {insights['evening_congestion']:.0%}
+- Daily Average: {insights['avg_congestion']:.0%}
+
+{weather_info}
+{incidents_info}
+
+TRAVEL MODE: {insights['mode']}
+
+DATA SOURCES: {', '.join(insights['data_sources'])}
+
+USER QUESTION: {question}
+
+Provide a helpful, conversational answer based on the data above. Be specific, practical, and friendly. 
+If the question is about safety, parking, best times to visit, or traffic conditions - give actionable advice."""
     
     def _generate_fallback_response(self, insights: Dict, question: str) -> Dict:
         """Generate rule-based response when LLM unavailable."""
@@ -310,48 +350,29 @@ WALKING CONTEXT:
             if severity in ['HIGH', 'SEVERE']:
                 answer = f"🚦 Yes, it's quite crowded right now. The {zone} is experiencing {severity} traffic with {congestion:.0%} congestion. Consider alternate routes or waiting 1-2 hours."
             elif severity == 'MODERATE':
-                answer = f"🟡 It's moderately busy. The {zone} has {congestion:.0%} congestion right now. You might experience some delays, but it's manageable."
+                answer = f"🟡 Traffic is moderate in this {zone}. Congestion is at {congestion:.0%}. Expect some delays but nothing major."
             else:
-                answer = f"✅ No, it's not crowded! The {zone} is flowing smoothly with only {congestion:.0%} congestion. Good time to travel!"
+                answer = f"✅ Traffic is light! The {zone} has {severity} severity with only {congestion:.0%} congestion. Good time to travel."
         
-        elif any(word in question_lower for word in ['walk', 'walking', 'pedestrian']):
-            walkability = insights['walkability']
-            if walkability >= 7:
-                answer = f"🚶 Great for walking! This {zone} has a walkability score of {walkability}/10. The area is pedestrian-friendly with good sidewalks."
-            else:
-                answer = f"⚠️ Walking might be challenging here. Walkability score is {walkability}/10. This {zone} is more car-oriented."
+        elif any(word in question_lower for word in ['safe', 'safety']):
+            answer = f"🛡️ This {zone} is generally safe. Current traffic severity is {severity}. Stay alert during rush hours and follow traffic rules."
         
         elif any(word in question_lower for word in ['park', 'parking']):
             parking = insights['parking_ease']
-            if parking >= 7:
-                answer = f"🅿️ Parking should be easy! Score: {parking}/10. The {zone} has good parking availability."
-            elif parking >= 4:
-                answer = f"🟡 Parking is moderate (score: {parking}/10). You might need to circle a bit. Consider arriving early."
-            else:
+            if parking < 4:
                 answer = f"🚫 Parking is very difficult here (score: {parking}/10). The {zone} has limited spots. Use public transport or ride-sharing."
-        
-        elif any(word in question_lower for word in ['food', 'restaurant', 'eat', 'dinner', 'lunch']):
-            restaurants = insights['nearby_restaurants']
-            answer = f"🍽️ There are {restaurants} restaurants within 1km of this {zone}. {'Good dining options!' if restaurants > 10 else 'Limited options nearby.'}"
-        
-        elif any(word in question_lower for word in ['safe', 'safety', 'secure']):
-            answer = f"🛡️ This {zone} is generally safe. Current traffic severity is {severity}, which affects pedestrian safety. Stay alert during rush hours."
-        
-        elif any(word in question_lower for word in ['night', 'evening', 'late']):
-            nightlife = insights['nightlife']
-            if nightlife >= 7:
-                answer = f"🌃 Great nightlife area! Score: {nightlife}/10. This {zone} stays active in evenings with plenty of options."
+            elif parking < 7:
+                answer = f"⚠️ Parking is challenging (score: {parking}/10). Arrive early or consider paid parking."
             else:
-                answer = f"🌙 Not much nightlife here (score: {nightlife}/10). The {zone} is quieter in evenings."
+                answer = f"✅ Parking is relatively easy (score: {parking}/10). You should find spots without much hassle."
         
         else:
-            # Generic response
-            answer = f"The {zone} is currently experiencing {severity} traffic ({congestion:.0%} congestion). It's a {insights['zone_vibe']} area. How can I help you plan your visit?"
+            answer = f"This {zone} has {severity} traffic with {congestion:.0%} congestion. {insights['zone_vibe']}"
         
         return {
             "answer": answer,
             "confidence": 0.6,
-            "sources": ["RF Model (Rule-Based Response)"]
+            "sources": ["KNN Model", "Rule-based fallback"]
         }
 
 
@@ -361,8 +382,8 @@ if __name__ == "__main__":
     # Test without full integration
     chatbot = ChatbotEngine()
     
-    # Mock RF result
-    mock_rf = {
+    # Mock KNN result
+    mock_knn = {
         "location": "Koregaon Park, Pune",
         "hourly_forecast": [{"hour": 18, "severity": "MODERATE", "congestion_ratio": 0.75, "current_speed": 28, "free_flow_speed": 35}],
         "insights": {
@@ -372,7 +393,7 @@ if __name__ == "__main__":
         }
     }
     
-    merged = chatbot.merge_insights(mock_rf, lat=18.5362, lon=73.8967, mode="walk")
+    merged = chatbot.merge_insights(mock_knn, lat=18.5362, lon=73.8967, mode="walk")
     print(json.dumps(merged, indent=2))
     
     # Test different questions

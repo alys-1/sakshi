@@ -2,20 +2,20 @@ fastapi==0.104.1
 uvicorn[standard]==0.24.0
 pandas==2.1.3
 numpy==1.26.2
-scikit-learn==1.3.2
+scikit-learn==1.3.2  # ✅ For KNN
 joblib==1.3.2
 pydantic>=2.7.0
-
-# Reminder & Notification Services (FREE)
-requests>=2.31.0  # ✅ For WhatsApp Business API
+requests>=2.31.0
 python-dotenv==1.0.0
 
-# Email service
-# No additional packages needed - uses Python's built-in smtplib
-
-# Optional: For better scheduling
-APScheduler==3.10.4
+# Email & WhatsApp
+smtplib  # Built-in for email
 
 # Chatbot & AI
 groq>=0.4.0
+
+# Scheduler
+APScheduler==3.10.4
+
+# ✅ REMOVED: RandomForest dependencies are already in scikit-learn
 
