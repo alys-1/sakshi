@@ -134,13 +134,25 @@ class ChatbotEngine:
         
         # Extract KNN predictions
         knn_zone = knn_result['insights']['zone_classification']
-        knn_traffic = knn_result['insights'].get('traffic_stats', {})
         knn_scores = knn_result['insights']['scores']
         knn_hourly = knn_result['hourly_forecast']
+        knn_lifestyle = knn_result['insights']['lifestyle_insights']
         
         # Get current hour prediction
         current_hour = datetime.now().hour
         current_prediction = next((h for h in knn_hourly if h['hour'] == current_hour), knn_hourly[0])
+        
+        # Calculate traffic statistics from hourly forecast
+        severities = [h['severity'] for h in knn_hourly]
+        severity_map = {'LOW': 0, 'MODERATE': 1, 'HIGH': 2, 'VERY_HIGH': 3}
+        avg_severity = sum(severity_map.get(s, 0) for s in severities) / len(severities) if severities else 1
+        
+        morning_hours = [h for h in knn_hourly if 6 <= h['hour'] <= 9]
+        evening_hours = [h for h in knn_hourly if 17 <= h['hour'] <= 20]
+        
+        morning_congestion = sum(h['congestion_ratio'] for h in morning_hours) / len(morning_hours) if morning_hours else 0
+        evening_congestion = sum(h['congestion_ratio'] for h in evening_hours) / len(evening_hours) if evening_hours else 0
+        avg_congestion = sum(h['congestion_ratio'] for h in knn_hourly) / len(knn_hourly) if knn_hourly else 0
         
         # Use real-time data if available, otherwise fallback to KNN
         predicted_speed = real_traffic['current_speed'] if real_traffic['current_speed'] else current_prediction['current_speed']
@@ -152,13 +164,13 @@ class ChatbotEngine:
             "predicted_zone": knn_zone['primary'],
             "zone_vibe": knn_zone['vibe'],
             "zone_category": knn_zone['sub_category'],
-            "avg_congestion": knn_traffic.get('avg_congestion', 0),
-            "morning_congestion": knn_traffic.get('morning_congestion', 0),
-            "evening_congestion": knn_traffic.get('evening_congestion', 0),
-            "walkability": knn_scores['walkability_score'],
-            "nightlife": knn_scores['nightlife_score'],
-            "parking_ease": knn_scores['parking_ease_score'],
-            "family_friendliness": knn_scores['family_friendliness'],
+            "avg_congestion": avg_congestion,
+            "morning_congestion": morning_congestion,
+            "evening_congestion": evening_congestion,
+            "walkability": knn_scores.get('walkability_score', 5),
+            "nightlife": knn_scores.get('convenience_score', 5),  # Using convenience as proxy for nightlife
+            "parking_ease": 10 - knn_scores.get('business_score', 5),  # Inverse of business activity
+            "family_friendliness": knn_scores.get('liveability_score', 5),
             
             # Current hour prediction (from KNN model)
             "current_hour": current_hour,

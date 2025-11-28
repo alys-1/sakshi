@@ -42,7 +42,6 @@ def load_data():
     if predictor is None:
         logger.info("🔄 Initializing KNN predictor...")
         predictor = KNNTrafficPredictor()
-        predictor.load_models()
         logger.info("✅ KNN predictor loaded")
 
 

@@ -32,7 +32,7 @@ DATA_PATH = Path(__file__).parent.parent / 'data' / 'traffic_with_categories.csv
 
 
 class KNNTrafficPredictor:
-    """KNN-based traffic predictor using pre-trained models."""
+    """KNN-based traffic predictor using POI similarity."""
     
     def __init__(self, api_key=None, model_type='new_severity_logical'):
         """
@@ -54,47 +54,42 @@ class KNNTrafficPredictor:
         logger.info(f"Loading traffic data from: {DATA_PATH}")
         self.traffic_df = pd.read_csv(DATA_PATH)
         
-        # Get POI columns dynamically
+        # Get POI columns dynamically (from CAFE_PUB to raw_classifications)
         all_cols = self.traffic_df.columns.tolist()
         
-        # Find POI columns (between CAFE_PUB and severity columns)
         try:
             cafe_idx = all_cols.index('CAFE_PUB')
-            end_idx = len(all_cols)
-            for i, col in enumerate(all_cols):
-                if 'severity' in col.lower() or col == 'new_severity_logical':
-                    end_idx = i
-                    break
+            raw_idx = all_cols.index('raw_classifications')
             
-            self.poi_features = all_cols[cafe_idx:end_idx]
+            self.poi_features = all_cols[cafe_idx:raw_idx]
             logger.info(f"✓ Found {len(self.poi_features)} POI features")
             
-        except ValueError:
-            logger.warning("Could not find CAFE_PUB column, using numeric columns")
-            self.poi_features = [
-                col for col in all_cols 
-                if col not in ['location_name', 'latitude', 'longitude', 
-                              'current_speed', 'free_flow_speed', 'severity',
-                              'new_severity', 'new_severity_logical', 'hour_label']
-                and self.traffic_df[col].dtype in [np.int64, np.float64]
-            ]
-        
-        # Prepare features for similarity search
-        self.similarity_features = ['total_pois'] + self.poi_features
+        except ValueError as e:
+            logger.error(f"Could not find POI columns: {e}")
+            raise
         
         # Build KNN models
         self._build_knn_models()
         
         logger.info(f"✅ KNN Predictor initialized ({model_type})")
         logger.info(f"   POI features: {len(self.poi_features)}")
-        logger.info(f"   Training locations: {len(self.traffic_df)}")
+        logger.info(f"   Training locations: {len(self.traffic_df['location_name'].unique())}")
     
     def _build_knn_models(self):
         """Build KNN models from traffic data."""
-        # Prepare similarity features
-        X_similarity = self.traffic_df[self.poi_features].fillna(0).values
+        # Prepare POI features from traffic data
+        # Group by location and take first values for POI features
+        agg_dict = {poi: 'first' for poi in self.poi_features}
+        agg_dict.update({
+            'latitude': 'first',
+            'longitude': 'first'
+        })
         
-        # Build similarity KNN
+        unique_locations = self.traffic_df.groupby('location_name').agg(agg_dict).reset_index()
+        
+        X_similarity = unique_locations[self.poi_features].fillna(0).values
+        
+        # Build similarity KNN (for finding similar locations)
         from sklearn.preprocessing import StandardScaler
         self.scaler_similarity = StandardScaler()
         X_scaled = self.scaler_similarity.fit_transform(X_similarity)
@@ -102,17 +97,11 @@ class KNNTrafficPredictor:
         self.knn_similarity = NearestNeighbors(n_neighbors=5, metric='cosine')
         self.knn_similarity.fit(X_scaled)
         
-        # Build classifier KNN
-        from sklearn.neighbors import KNeighborsClassifier
-        y = self.traffic_df[self.model_type].values
+        # Store location reference data
+        self.location_reference = unique_locations
         
-        self.scaler_classifier = StandardScaler()
-        X_classifier_scaled = self.scaler_classifier.fit_transform(X_similarity)
-        
-        self.knn_classifier = KNeighborsClassifier(n_neighbors=5, weights='distance')
-        self.knn_classifier.fit(X_classifier_scaled, y)
-        
-        logger.info("✓ KNN models built successfully")
+        logger.info("✓ KNN similarity model built successfully")
+        logger.info(f"✓ Reference database: {len(unique_locations)} unique locations")
     
     def get_coordinates_from_location(self, location_name):
         """Get latitude and longitude from location name."""
@@ -183,25 +172,53 @@ class KNNTrafficPredictor:
         distances, indices = self.knn_similarity.kneighbors(X_scaled, n_neighbors=k)
         
         # Create results DataFrame
-        similar_locations = self.traffic_df.iloc[indices[0]].copy()
+        similar_locations = self.location_reference.iloc[indices[0]].copy()
         similar_locations['similarity_distance'] = distances[0]
         
         return similar_locations
     
-    def predict_severity(self, poi_counts):
-        """Predict traffic severity using KNN classifier."""
-        # Create feature vector
-        feature_vector = np.array([[poi_counts.get(f, 0) for f in self.poi_features]])
+    def predict_severity(self, poi_counts, similar_locations):
+        """Predict traffic severity based on similar locations."""
+        # Get full traffic data for similar locations
+        similar_city_names = similar_locations['location_name'].tolist()
+        similar_traffic = self.traffic_df[
+            self.traffic_df['location_name'].isin(similar_city_names)
+        ].copy()
         
-        # Scale and predict
-        X_scaled = self.scaler_classifier.transform(feature_vector)
+        # Map severity to numeric values
+        severity_map = {'LOW': 0, 'MODERATE': 1, 'HIGH': 2, 'VERY_HIGH': 3}
+        similar_traffic['severity_numeric'] = similar_traffic[self.model_type].map(severity_map)
         
-        prediction = self.knn_classifier.predict(X_scaled)[0]
-        probabilities = self.knn_classifier.predict_proba(X_scaled)[0]
-        classes = self.knn_classifier.classes_
-        prob_dict = dict(zip(classes, probabilities))
+        # Calculate weighted average severity for each location
+        location_severities = similar_traffic.groupby('location_name')['severity_numeric'].mean()
         
-        return prediction, prob_dict
+        # Use distance-based weights
+        weights = 1 / (similar_locations['similarity_distance'] + 1e-6)
+        weights = weights / weights.sum()
+        
+        # Calculate weighted severity
+        severity_score = 0
+        for loc, weight in zip(similar_locations['location_name'], weights):
+            if loc in location_severities:
+                severity_score += location_severities[loc] * weight
+        
+        # Map to category
+        severity_categories = ['LOW', 'MODERATE', 'HIGH', 'VERY_HIGH']
+        severity_idx = int(round(severity_score))
+        severity_category = severity_categories[min(severity_idx, len(severity_categories)-1)]
+        
+        # Generate probability distribution
+        probabilities = {}
+        for i, cat in enumerate(severity_categories):
+            prob = max(0, 1 - abs(severity_score - i) / 2)
+            probabilities[cat] = prob
+        
+        # Normalize probabilities
+        total = sum(probabilities.values())
+        if total > 0:
+            probabilities = {k: v/total for k, v in probabilities.items()}
+        
+        return severity_category, severity_score, probabilities
     
     def predict(self, location_name, radius=1000, k_similar=5):
         """
@@ -264,17 +281,9 @@ class KNNTrafficPredictor:
         
         # Step 5: Predict severity
         logger.info(f"\n🔮 Step 5: Predicting traffic severity...")
-        severity, probabilities = self.predict_severity(poi_counts)
+        severity_category, severity_score, probabilities = self.predict_severity(poi_counts, similar_locations)
         
-        # Map numeric severity to category
-        if self.model_type == 'new_severity_logical':
-            severity_categories = ['LOW', 'MODERATE', 'HIGH', 'VERY_HIGH']
-            severity_idx = int(severity)
-            severity_category = severity_categories[min(severity_idx, len(severity_categories)-1)]
-        else:
-            severity_category = severity
-        
-        logger.info(f"   ✓ Predicted Severity: {severity_category}")
+        logger.info(f"   ✓ Predicted Severity: {severity_category} (score: {severity_score:.2f})")
         
         # Step 6: Get hourly traffic flow from most similar city
         most_similar_city = similar_locations.iloc[0]['location_name']
@@ -287,6 +296,10 @@ class KNNTrafficPredictor:
             (city_traffic['hour_label'] >= 6) & 
             (city_traffic['hour_label'] <= 21)
         ].sort_values('hour_label')
+        
+        # Add numeric severity for calculations
+        severity_map = {'LOW': 0, 'MODERATE': 1, 'HIGH': 2, 'VERY_HIGH': 3}
+        city_traffic['severity_numeric'] = city_traffic[self.model_type].map(severity_map)
         
         # Build hourly forecast
         hourly_forecast = []
@@ -314,7 +327,7 @@ class KNNTrafficPredictor:
             'coordinates': {'latitude': lat, 'longitude': lon},
             'prediction': {
                 'severity': severity_category,
-                'severity_score': float(severity),
+                'severity_score': float(severity_score),
                 'model_type': self.model_type,
                 'probabilities': {str(k): float(v) for k, v in probabilities.items()}
             },
@@ -366,70 +379,3 @@ def predict_traffic_flow(input_data):
     return predictor.predict(location)
 
 
-def main():
-    """Main function for testing."""
-    import sys
-    
-    if len(sys.argv) < 2:
-        print("Usage: python predict_knn.py <location_name>")
-        print("Example: python predict_knn.py 'Andheri, Mumbai'")
-        return
-    
-    location = ' '.join(sys.argv[1:])
-    
-    # Choose model type
-    print("\nChoose severity model:")
-    print("  1. new_severity (Quartile-based)")
-    print("  2. new_severity_logical (Threshold-based) [DEFAULT]")
-    choice = input("Enter choice (1 or 2, default=2): ").strip()
-    
-    model_type = 'new_severity_logical' if choice != '1' else 'new_severity'
-    
-    predictor = KNNTrafficPredictor(model_type=model_type)
-    result = predictor.predict(location)
-    
-    if result['success']:
-        print("\n" + "="*80)
-        print(f"📍 PREDICTION RESULTS FOR: {result['location']}")
-        print("="*80)
-        
-        pred = result['prediction']
-        print(f"\n🚦 Traffic Severity: {pred['severity']}")
-        print(f"   Score: {pred['severity_score']}")
-        print(f"   Model: {pred['model_type']}")
-        
-        print(f"\n🎯 Confidence Scores:")
-        for sev, prob in pred['probabilities'].items():
-            bar = '█' * int(float(prob) * 50)
-            print(f"   {sev:10s}: {prob:.2%} {bar}")
-        
-        print(f"\n🏢 POI Summary:")
-        print(f"   Total POIs: {result['poi_summary']['total_pois']}")
-        print(f"   Top Categories:")
-        for category, count in result['poi_summary']['top_categories'][:5]:
-            print(f"      • {category}: {count}")
-        
-        print(f"\n📍 Most Similar City: {result['most_similar_city']}")
-        
-        print(f"\n🕐 Hourly Traffic Forecast (6 AM - 9 PM):")
-        print(f"{'Hour':<10} {'Severity':<15} {'Speed':<12} {'Congestion':<15}")
-        print("-"*60)
-        for forecast in result['hourly_forecast']:
-            hour = f"{forecast['hour']:02d}:00"
-            severity = str(forecast['severity'])
-            speed = f"{forecast['current_speed']:.0f} km/h"
-            congestion = f"{forecast['congestion_ratio']:.2f}"
-            print(f"{hour:<10} {severity:<15} {speed:<12} {congestion:<15}")
-        
-        insights = result['insights']
-        print(f"\n✨ Area Insights:")
-        print(f"   Zone: {insights['zone_classification']['primary']}")
-        print(f"   {insights['zone_classification']['vibe']}")
-        print(f"\n   {insights['summary']}")
-        
-    else:
-        print(f"\n❌ Error: {result['error']}")
-
-
-if __name__ == "__main__":
-    main()

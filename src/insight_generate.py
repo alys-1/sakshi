@@ -1,6 +1,5 @@
 """
 Enhanced insight generation module with comprehensive lifestyle recommendations.
-Uses KNN-based traffic predictions.
 """
 
 import pandas as pd
@@ -16,290 +15,432 @@ class InsightEngine:
     """Generates comprehensive urban insights from POI data and traffic predictions."""
     
     def __init__(self, poi_importance=None):
-        """
-        Initialize insight engine.
-        
-        Args:
-            poi_importance: Optional dict of POI category importance scores
-        """
-        self.poi_importance = poi_importance or {}
-        
-        # Default category weights for scoring
-        self.category_weights = {
-            'walkability': {
-                'PARK': 0.3, 'PEDESTRIAN_SUBWAY': 0.2, 'PUBLIC_TRANSPORT_STOP': 0.2,
-                'SHOP': 0.15, 'RESTAURANT': 0.15
-            },
-            'liveability': {
-                'HOSPITAL_POLYCLINIC': 0.2, 'SCHOOL': 0.2, 'SHOP': 0.2,
-                'PARK': 0.15, 'RESTAURANT': 0.15, 'PUBLIC_TRANSPORT_STOP': 0.1
-            },
-            'business': {
-                'COMPANY': 0.3, 'BUSINESS_PARK': 0.3, 'BANK': 0.2,
-                'RESTAURANT': 0.1, 'PUBLIC_TRANSPORT_STOP': 0.1
-            }
+        self.severity_mapping = {
+            0: 'LOW', 1: 'MODERATE', 2: 'HIGH', 
+            3: 'SEVERE', 4: 'CLOSED', -1: 'UNKNOWN'
         }
+        self.poi_importance = poi_importance or {}
     
     def identify_area_type(self, poi_data, traffic_stats):
-        """
-        Identify the primary area type based on POI distribution.
+        """Identify area type using POI composition and traffic patterns."""
         
-        Args:
-            poi_data: Dict of POI category counts
-            traffic_stats: Traffic statistics from similar locations
-            
-        Returns:
-            dict: Area classification with zone info
-        """
-        # Calculate category scores
-        residential = poi_data.get('RESIDENTIAL_ACCOMMODATION', 0) + poi_data.get('IMPORTANT_TOURIST_ATTRACTION', 0)
-        commercial = poi_data.get('SHOP', 0) + poi_data.get('SHOPPING_CENTER', 0) + poi_data.get('RESTAURANT', 0)
-        business = poi_data.get('COMPANY', 0) + poi_data.get('BUSINESS_PARK', 0) + poi_data.get('BANK', 0)
-        industrial = poi_data.get('INDUSTRIAL_BUILDING', 0) + poi_data.get('MANUFACTURING_FACILITY', 0)
-        transport = poi_data.get('PUBLIC_TRANSPORT_STOP', 0) + poi_data.get('RAILWAY_STATION', 0)
+        # Calculate POI scores
+        scores = {}
+        for category, value in poi_data.items():
+            weight = self.poi_importance.get(category, 0.1)
+            scores[category] = value * weight
         
-        # Determine primary zone
-        scores = {
-            'residential': residential,
-            'commercial': commercial,
-            'business': business,
-            'industrial': industrial,
-            'transport_hub': transport
+        top_categories = sorted(scores.items(), key=lambda x: x[1], reverse=True)[:3]
+        
+        logger.info(f"🔍 Top 3 influential POI categories:")
+        for cat, score in top_categories:
+            logger.info(f"   {cat}: {score:.4f}")
+        
+        # Traffic context
+        avg_congestion = traffic_stats.get('avg_congestion', 0)
+        evening_congestion = traffic_stats.get('evening_congestion', 0)
+        
+        dominant_category = top_categories[0][0] if top_categories else 'MIXED'
+        dominant_score = top_categories[0][1] if top_categories else 0
+        second_score = top_categories[1][1] if len(top_categories) > 1 else 0
+        
+        dominance_ratio = dominant_score / second_score if second_score > 0 else 2.0
+        is_dominant = dominance_ratio > 1.5
+        
+        logger.info(f"   Dominant: {dominant_category} (ratio: {dominance_ratio:.2f})")
+        
+        # Area type classification
+        if dominant_category in ['RESIDENTIAL_ACCOMMODATION', 'HOTEL_MOTEL', 'RESIDENTIAL']:
+            if poi_data.get('PARK', 0) > 0.1 and avg_congestion < 0.5:
+                return {
+                    'primary': 'Quiet Residential Zone',
+                    'sub_category': 'Family-Friendly',
+                    'vibe': '🌳 Peaceful & Green'
+                }
+            return {
+                'primary': 'Residential Zone',
+                'sub_category': 'Primarily Residential',
+                'vibe': '🏠 Calm & Settled'
+            }
+        
+        elif dominant_category in ['RESTAURANT', 'CAFE_PUB', 'ENTERTAINMENT', 'NIGHTLIFE']:
+            if evening_congestion > 0.7 or is_dominant:
+                return {
+                    'primary': 'Hyper-Active Hub',
+                    'sub_category': 'Nightlife & Entertainment',
+                    'vibe': '🔥 Buzzing & Energetic'
+                }
+            return {
+                'primary': 'Entertainment Zone',
+                'sub_category': 'Dining & Events',
+                'vibe': '🎭 Lively & Social'
+            }
+        
+        elif dominant_category in ['SHOP', 'SHOPPING_CENTER', 'MARKET', 'RETAIL']:
+            return {
+                'primary': 'Shopping District',
+                'sub_category': 'Retail & Commerce',
+                'vibe': '🛍️ Consumer Hub'
+            }
+        
+        elif dominant_category in ['COMPANY', 'BUSINESS_PARK', 'COMMERCIAL_BUILDING', 'OFFICE']:
+            if is_dominant:
+                return {
+                    'primary': 'Business District',
+                    'sub_category': 'IT Park / Corporate Hub',
+                    'vibe': '💼 Work-Focused'
+                }
+            return {
+                'primary': 'Commercial Zone',
+                'sub_category': 'Mixed Commercial',
+                'vibe': '🏢 Business Activities'
+            }
+        
+        elif dominant_category in ['INDUSTRIAL_BUILDING', 'MANUFACTURING_FACILITY', 'INDUSTRIAL']:
+            return {
+                'primary': 'Industrial Zone',
+                'sub_category': 'Freight & Logistics',
+                'vibe': '🏭 Commercial Operations'
+            }
+        
+        # Multi-category analysis
+        office_score = scores.get('OFFICE', 0) + scores.get('COMPANY', 0)
+        retail_score = scores.get('RETAIL', 0) + scores.get('SHOP', 0)
+        residential_score = scores.get('RESIDENTIAL', 0)
+        
+        if office_score > 0.005 and retail_score > 0.005:
+            return {
+                'primary': 'Commercial Zone',
+                'sub_category': 'Mixed Commercial',
+                'vibe': '🏢 Business Hub'
+            }
+        
+        if residential_score > 0.005 and retail_score > 0.005:
+            return {
+                'primary': 'Balanced Neighborhood',
+                'sub_category': 'Residential + Retail',
+                'vibe': '🏘️ Community Living'
+            }
+        
+        return {
+            'primary': 'Mixed-Use Area',
+            'sub_category': 'General Urban',
+            'vibe': '🌆 Diverse Activities'
         }
-        
-        primary = max(scores, key=scores.get)
-        
-        # Generate vibe and subcategory
-        zone_info = {
-            'primary': primary.replace('_', ' ').title(),
-            'sub_category': self._get_subcategory(primary, poi_data),
-            'vibe': self._generate_vibe(primary, scores, traffic_stats)
-        }
-        
-        return zone_info
-    
-    def _get_subcategory(self, primary, poi_data):
-        """Get detailed subcategory based on primary zone type."""
-        if primary == 'residential':
-            if poi_data.get('PARK', 0) > 5:
-                return 'Family-Friendly Suburb'
-            elif poi_data.get('RESTAURANT', 0) > 10:
-                return 'Vibrant Residential'
-            else:
-                return 'Quiet Residential'
-        
-        elif primary == 'commercial':
-            if poi_data.get('SHOPPING_CENTER', 0) > 0:
-                return 'Major Shopping District'
-            elif poi_data.get('RESTAURANT', 0) > 15:
-                return 'Entertainment & Dining Hub'
-            else:
-                return 'Local Commercial Area'
-        
-        elif primary == 'business':
-            if poi_data.get('BUSINESS_PARK', 0) > 0:
-                return 'Corporate Business Park'
-            else:
-                return 'Business District'
-        
-        elif primary == 'industrial':
-            return 'Industrial Zone'
-        
-        elif primary == 'transport_hub':
-            return 'Transit Junction'
-        
-        return 'Mixed Use Area'
-    
-    def _generate_vibe(self, primary, scores, traffic_stats):
-        """Generate descriptive vibe text."""
-        vibes = {
-            'residential': "🏡 A peaceful residential area with a calm, community-focused atmosphere.",
-            'commercial': "🛍️ A bustling commercial zone filled with shops, restaurants, and entertainment.",
-            'business': "💼 A professional business district with offices and corporate facilities.",
-            'industrial': "🏭 An industrial area focused on manufacturing and logistics.",
-            'transport_hub': "🚉 A major transportation hub connecting multiple transit routes."
-        }
-        
-        return vibes.get(primary, "🌆 A diverse urban area with mixed characteristics.")
     
     def generate_lifestyle_insights(self, zone_classification, poi_data, traffic_stats, city_traffic_df):
-        """
-        Generate comprehensive lifestyle insights.
+        """Generate comprehensive lifestyle recommendations from traffic data."""
+        zone_type = zone_classification['primary']
         
-        Args:
-            zone_classification: Area zone info
-            poi_data: POI category counts
-            traffic_stats: Traffic statistics
-            city_traffic_df: DataFrame of similar locations
-            
-        Returns:
-            dict: Lifestyle recommendations and insights
-        """
+        # Extract traffic patterns by time of day
+        morning_traffic = city_traffic_df[
+            (city_traffic_df['hour_label'] >= 6) & 
+            (city_traffic_df['hour_label'] < 12)
+        ]
+        afternoon_traffic = city_traffic_df[
+            (city_traffic_df['hour_label'] >= 12) & 
+            (city_traffic_df['hour_label'] < 18)
+        ]
+        evening_traffic = city_traffic_df[
+            (city_traffic_df['hour_label'] >= 18) & 
+            (city_traffic_df['hour_label'] < 22)
+        ]
+        
+        morning_cong = morning_traffic['congestion_ratio'].mean() if len(morning_traffic) > 0 else 0
+        afternoon_cong = afternoon_traffic['congestion_ratio'].mean() if len(afternoon_traffic) > 0 else 0
+        evening_cong = evening_traffic['congestion_ratio'].mean() if len(evening_traffic) > 0 else 0
+        
+        # Get high severity hours - handle both string and numeric severity
+        if 'new_severity_logical' in city_traffic_df.columns:
+            high_severity_hours = city_traffic_df[
+                city_traffic_df['new_severity_logical'].isin(['HIGH', 'VERY_HIGH', 'SEVERE'])
+            ]['hour_label'].tolist()
+        else:
+            high_severity_hours = []
+        
         insights = {
             'best_for': [],
+            'avoid_if': [],
             'ideal_times': [],
-            'avoid_times': [],
-            'recommendations': []
+            'activities': [],
+            'parking_difficulty': 'Unknown',
+            'walkability': 'Unknown',
+            'safety_score': 0,
+            'noise_level': 'Unknown'
         }
         
-        # Analyze based on zone type
-        primary = zone_classification['primary'].lower()
+        # Zone-specific recommendations
+        if zone_type == 'Quiet Residential Zone':
+            insights.update({
+                'best_for': [
+                    '👨‍👩‍👧‍👦 Families with children',
+                    '👴 Senior citizens',
+                    '🏃 Evening walks and jogging',
+                    '🧘 Peaceful living',
+                    '🐕 Pet-friendly walks'
+                ],
+                'avoid_if': [
+                    '❌ You need nightlife options',
+                    '❌ You want 24/7 dining',
+                    '❌ You prefer urban hustle'
+                ],
+                'ideal_times': [
+                    f'🌅 Morning walks: 6-9 AM (congestion: {morning_cong:.0%})',
+                    f'🌆 Evening strolls: 6-8 PM (congestion: {evening_cong:.0%})',
+                    '🌙 Night calm after 10 PM'
+                ],
+                'activities': [
+                    '🏞️ Park visits',
+                    '🚴 Cycling',
+                    '📚 Reading outdoors',
+                    '🎨 Community events'
+                ],
+                'parking_difficulty': 'Easy',
+                'walkability': 'High',
+                'safety_score': 8.5,
+                'noise_level': 'Low'
+            })
         
-        if 'residential' in primary:
-            insights['best_for'] = [
-                "Family living and quiet neighborhoods",
-                "Evening walks and outdoor activities",
-                "Local community gatherings"
-            ]
-            insights['ideal_times'] = [
-                "Early morning (6-9 AM) for peaceful walks",
-                "Evening (6-8 PM) for community activities"
-            ]
-            insights['recommendations'] = [
-                "Great for families seeking calm environment",
-                "Limited nightlife and entertainment options"
-            ]
+        elif zone_type == 'Hyper-Active Hub':
+            insights.update({
+                'best_for': [
+                    '🎉 Nightlife enthusiasts',
+                    '🍽️ Food delivery partners',
+                    '🎭 Event organizers',
+                    '📸 Content creators',
+                    '🎵 Live music lovers'
+                ],
+                'avoid_if': [
+                    '❌ You prefer quiet evenings',
+                    '❌ You have early morning commitments',
+                    '❌ You need easy parking after 7 PM',
+                    '❌ You dislike crowds'
+                ],
+                'ideal_times': [
+                    f'🌅 Quiet mornings: 6-11 AM (congestion: {morning_cong:.0%})',
+                    f'🔥 Peak nightlife: 8 PM-1 AM (congestion: {evening_cong:.0%})',
+                    '⚠️ Avoid dinner rush: 7-9 PM' if evening_cong > 0.7 else '✅ Manageable evening traffic'
+                ],
+                'activities': [
+                    '🍸 Bar hopping',
+                    '🍕 Late-night dining',
+                    '🎤 Karaoke nights',
+                    '🎬 Movie premieres',
+                    '🛒 Late shopping'
+                ],
+                'parking_difficulty': 'Very Hard (post 7 PM)',
+                'walkability': 'Medium',
+                'safety_score': 7.0,
+                'noise_level': 'High (evenings)'
+            })
         
-        elif 'commercial' in primary:
-            insights['best_for'] = [
-                "Shopping and retail therapy",
-                "Dining and entertainment",
-                "Social gatherings and events"
-            ]
-            insights['ideal_times'] = [
-                "Weekdays (10 AM-4 PM) to avoid crowds",
-                "Weekends for full experience"
-            ]
-            insights['avoid_times'] = [
-                "Peak hours (12-2 PM, 6-9 PM) - very crowded"
-            ]
-            insights['recommendations'] = [
-                "Excellent dining and shopping options",
-                "Can get very crowded during peak times",
-                "Limited parking availability"
-            ]
+        elif 'Industrial' in zone_type:
+            insights.update({
+                'best_for': [
+                    '🚚 Logistics operations',
+                    '🏭 Manufacturing',
+                    '📦 Warehouse storage',
+                    '🔧 Industrial services'
+                ],
+                'avoid_if': [
+                    '❌ Residential needs',
+                    '❌ Retail shopping',
+                    '❌ Family outings'
+                ],
+                'ideal_times': [
+                    f'⚠️ AVOID morning rush: 6-10 AM (congestion: {morning_cong:.0%})',
+                    f'✅ Afternoon access: 2-5 PM (congestion: {afternoon_cong:.0%})',
+                    '🌙 Calm post-8 PM'
+                ],
+                'activities': ['🏗️ Commercial operations', '🚚 Freight delivery'],
+                'parking_difficulty': 'Easy (except morning rush)',
+                'walkability': 'Low',
+                'safety_score': 6.0,
+                'noise_level': 'High (daytime)'
+            })
         
-        elif 'business' in primary:
-            insights['best_for'] = [
-                "Professional meetings and conferences",
-                "Corporate events",
-                "Business networking"
-            ]
-            insights['ideal_times'] = [
-                "Weekdays (9 AM-6 PM) for business activities",
-                "Lunch hours (12-2 PM) for networking"
-            ]
-            insights['avoid_times'] = [
-                "Early morning rush (7-9 AM)",
-                "Evening rush (5-7 PM)"
-            ]
-            insights['recommendations'] = [
-                "Professional environment with good amenities",
-                "Heavy traffic during office hours",
-                "Limited weekend activity"
-            ]
+        elif zone_type == 'Business District':
+            insights.update({
+                'best_for': [
+                    '💼 Working professionals',
+                    '🏢 Corporate offices',
+                    '🤝 Business meetings',
+                    '☕ Co-working spaces'
+                ],
+                'avoid_if': [
+                    '❌ Weekend activities (ghost town)',
+                    '❌ Evening entertainment'
+                ],
+                'ideal_times': [
+                    f'⚠️ Morning rush: 8-10 AM (congestion: {morning_cong:.0%})',
+                    f'✅ Lunch hours: 12-2 PM (congestion: {afternoon_cong:.0%})',
+                    f'⚠️ Evening exit: 5-8 PM (congestion: {evening_cong:.0%})'
+                ],
+                'activities': ['🍴 Business lunches', '☕ Coffee meetings', '📊 Conferences'],
+                'parking_difficulty': 'Hard (9 AM-6 PM)',
+                'walkability': 'Medium',
+                'safety_score': 8.0,
+                'noise_level': 'Moderate (daytime only)'
+            })
         
-        # Add traffic-specific insights
-        avg_severity = city_traffic_df['new_severity_logical'].mean() if 'new_severity_logical' in city_traffic_df.columns else 1
+        elif zone_type == 'Shopping District':
+            insights.update({
+                'best_for': [
+                    '🛍️ Shoppers',
+                    '👗 Fashion enthusiasts',
+                    '🍽️ Food courts',
+                    '👨‍👩‍👧 Weekend family outings'
+                ],
+                'avoid_if': [
+                    '❌ Weekends (very crowded)',
+                    '❌ Sale seasons'
+                ],
+                'ideal_times': [
+                    f'✅ Weekday mornings: 10 AM-12 PM (congestion: {morning_cong:.0%})',
+                    f'⚠️ Afternoon crowds: 2-6 PM (congestion: {afternoon_cong:.0%})',
+                    '🌙 Late evening: post-8 PM (shops closing)'
+                ],
+                'activities': ['🛒 Retail therapy', '🍕 Food court dining', '🎬 Movies', '☕ Café hopping'],
+                'parking_difficulty': 'Hard (weekends)',
+                'walkability': 'Medium',
+                'safety_score': 7.5,
+                'noise_level': 'Moderate-High'
+            })
         
-        if avg_severity < 1.5:
-            insights['recommendations'].append("✅ Generally smooth traffic flow")
-        elif avg_severity < 2.5:
-            insights['recommendations'].append("⚠️ Moderate traffic during peak hours")
+        elif zone_type == 'Balanced Neighborhood':
+            insights.update({
+                'best_for': [
+                    '🏡 Families',
+                    '🏫 Parents with school kids',
+                    '🏥 Healthcare access',
+                    '🛒 Daily shopping'
+                ],
+                'avoid_if': ['❌ You want nightlife'],
+                'ideal_times': [
+                    f'✅ Morning errands: 8-11 AM (congestion: {morning_cong:.0%})',
+                    f'🛒 Afternoon shopping: 2-5 PM (congestion: {afternoon_cong:.0%})',
+                    f'🌆 Calm evenings post-7 PM (congestion: {evening_cong:.0%})'
+                ],
+                'activities': ['🏫 School drop-offs', '🛒 Grocery shopping', '🏥 Medical visits', '🍽️ Family dining'],
+                'parking_difficulty': 'Moderate',
+                'walkability': 'High',
+                'safety_score': 8.5,
+                'noise_level': 'Low-Moderate'
+            })
+        
         else:
-            insights['recommendations'].append("🚨 Heavy traffic expected - plan ahead")
+            insights.update({
+                'best_for': [f'🏙️ {zone_type} activities'],
+                'ideal_times': [
+                    f'Morning: {morning_cong:.0%} congestion',
+                    f'Afternoon: {afternoon_cong:.0%} congestion',
+                    f'Evening: {evening_cong:.0%} congestion'
+                ],
+                'parking_difficulty': 'Moderate',
+                'walkability': 'Medium',
+                'safety_score': 7.0,
+                'noise_level': 'Moderate'
+            })
         
         return insights
     
     def calculate_comprehensive_scores(self, poi_counts, city_traffic_df):
-        """
-        Calculate comprehensive scores for the area.
+        """Calculate lifestyle scores from POI data and traffic patterns."""
         
-        Args:
-            poi_counts: POI category counts
-            city_traffic_df: Traffic data from similar locations
-            
-        Returns:
-            dict: Scores for various aspects (0-10 scale)
-        """
-        scores = {}
+        avg_congestion = city_traffic_df['congestion_ratio'].mean()
+        traffic_factor = 1 - avg_congestion
         
-        # Walkability Score
-        walkability_pois = ['PARK', 'PEDESTRIAN_SUBWAY', 'PUBLIC_TRANSPORT_STOP', 'SHOP']
-        walkability = sum(poi_counts.get(poi, 0) for poi in walkability_pois)
-        scores['walkability_score'] = min(10, walkability / 3)
+        # Normalize POI counts
+        park_norm = min(1.0, poi_counts.get('PARK_RECREATION_AREA', 0) / 5)
+        restaurant_norm = min(1.0, poi_counts.get('RESTAURANT', 0) / 20)
+        retail_norm = min(1.0, poi_counts.get('SHOP', 0) / 30)
+        entertainment_norm = min(1.0, poi_counts.get('ENTERTAINMENT', 0) / 10)
+        office_norm = min(1.0, poi_counts.get('COMPANY', 0) / 20)
+        healthcare_norm = min(1.0, poi_counts.get('HOSPITAL_POLYCLINIC', 0) / 5)
+        education_norm = min(1.0, poi_counts.get('SCHOOL', 0) / 5)
         
-        # Liveability Score
-        liveability_pois = ['HOSPITAL_POLYCLINIC', 'SCHOOL', 'SHOP', 'PARK', 'RESTAURANT']
-        liveability = sum(poi_counts.get(poi, 0) for poi in liveability_pois)
-        scores['liveability_score'] = min(10, liveability / 5)
-        
-        # Business Friendliness Score
-        business_pois = ['COMPANY', 'BUSINESS_PARK', 'BANK', 'RESTAURANT']
-        business = sum(poi_counts.get(poi, 0) for poi in business_pois)
-        scores['business_score'] = min(10, business / 3)
-        
-        # Safety Score (inverse of traffic severity)
-        avg_severity = city_traffic_df['new_severity_logical'].mean() if 'new_severity_logical' in city_traffic_df.columns else 2
-        scores['safety_score'] = max(0, 10 - (avg_severity * 2.5))
-        
-        # Convenience Score
-        convenience_pois = ['SHOP', 'RESTAURANT', 'PUBLIC_TRANSPORT_STOP', 'BANK', 'HOSPITAL_POLYCLINIC']
-        convenience = sum(poi_counts.get(poi, 0) for poi in convenience_pois)
-        scores['convenience_score'] = min(10, convenience / 5)
+        scores = {
+            'walkability_score': round((park_norm * 0.3 + restaurant_norm * 0.2 + retail_norm * 0.15 + traffic_factor * 0.35) * 10, 1),
+            'nightlife_score': round((entertainment_norm * 0.6 + restaurant_norm * 0.4) * 10, 1),
+            'parking_ease_score': round(traffic_factor * 10, 1),
+            'quiet_score': round((1 - min(1.0, (office_norm + retail_norm + entertainment_norm) / 3)) * 10, 1),
+            'commute_friendliness': round(traffic_factor * 10, 1),
+            'dining_options': round(min(10.0, restaurant_norm * 10), 1),
+            'shopping_score': round(min(10.0, retail_norm * 10), 1),
+            'healthcare_access': round(min(10.0, healthcare_norm * 10), 1),
+            'education_access': round(min(10.0, education_norm * 10), 1),
+            'family_friendliness': round((park_norm * 0.3 + education_norm * 0.3 + healthcare_norm * 0.2 + traffic_factor * 0.2) * 10, 1),
+            'business_suitability': round(min(10.0, office_norm * 10), 1)
+        }
         
         return scores
     
     def generate_summary(self, city_traffic_df, zone_classification):
-        """Generate a concise summary of the area."""
-        avg_severity = city_traffic_df['new_severity_logical'].mean() if 'new_severity_logical' in city_traffic_df.columns else 2
+        """Generate natural language summary."""
+        zone_type = zone_classification['primary']
         
-        traffic_desc = "light traffic" if avg_severity < 1.5 else "moderate traffic" if avg_severity < 2.5 else "heavy traffic"
+        morning_traffic = city_traffic_df[(city_traffic_df['hour_label'] >= 6) & (city_traffic_df['hour_label'] < 12)]
+        evening_traffic = city_traffic_df[(city_traffic_df['hour_label'] >= 18) & (city_traffic_df['hour_label'] < 22)]
         
-        zone = zone_classification['primary']
-        subcat = zone_classification['sub_category']
+        morning_avg_cong = morning_traffic['congestion_ratio'].mean() if len(morning_traffic) > 0 else 0
+        evening_avg_cong = evening_traffic['congestion_ratio'].mean() if len(evening_traffic) > 0 else 0
         
-        summary = f"This is a {zone.lower()} area ({subcat}) with {traffic_desc}. "
+        # Count high severity hours
+        if 'new_severity_logical' in city_traffic_df.columns:
+            high_traffic_hours = len(city_traffic_df[city_traffic_df['new_severity_logical'].isin(['HIGH', 'VERY_HIGH', 'SEVERE'])])
+        else:
+            high_traffic_hours = 0
         
-        return summary
-    
-    def generate_insights(self, location_name, poi_counts, city_traffic_df):
-        """
-        Generate complete insights for a location.
-        
-        Args:
-            location_name: Name of the location
-            poi_counts: Dictionary of POI category counts
-            city_traffic_df: Traffic data from similar locations
-            
-        Returns:
-            dict: Complete insights including zone, lifestyle, and scores
-        """
-        # Get traffic statistics
-        traffic_stats = {
-            'avg_severity': city_traffic_df['new_severity_logical'].mean() if 'new_severity_logical' in city_traffic_df.columns else 2,
-            'locations_count': len(city_traffic_df)
+        summaries = {
+            'Quiet Residential Zone': f"🌳 This peaceful residential area maintains low traffic throughout the day. Morning: {morning_avg_cong:.0%}, Evening: {evening_avg_cong:.0%}. Ideal for families seeking tranquility.",
+            'Business District': f"💼 Office-heavy district with rush hour peaks. Morning: {morning_avg_cong:.0%}, Evening: {evening_avg_cong:.0%}. {high_traffic_hours}h of high traffic during commute.",
+            'Hyper-Active Hub': f"🔥 Hyper-active hub with {high_traffic_hours}h of heavy traffic. Evening peak: {evening_avg_cong:.0%}. Nightlife hotspot - parking very limited post-7PM.",
+            'Shopping District': f"🛍️ Retail-focused area peaking during afternoons. {high_traffic_hours} busy hours. Evening: {evening_avg_cong:.0%}.",
+            'Balanced Neighborhood': f"🏘️ Balanced area with residential, retail, and offices. Morning: {morning_avg_cong:.0%}, Evening: {evening_avg_cong:.0%}. Good walkability."
         }
         
-        # Identify area type
-        zone_classification = self.identify_area_type(poi_counts, traffic_stats)
+        return summaries.get(zone_type, f"This {zone_type} has moderate urban activity with {high_traffic_hours}h increased traffic.")
+    
+    def generate_insights(self, location_name, poi_counts, city_traffic_df):
+        """Generate COMPREHENSIVE insights for a location."""
+        logger.info(f"🎯 Generating comprehensive insights for {location_name}...")
         
-        # Generate lifestyle insights
-        lifestyle_insights = self.generate_lifestyle_insights(
-            zone_classification, poi_counts, traffic_stats, city_traffic_df
-        )
+        # Normalize POI data
+        max_vals = {'PARK': 10, 'RESTAURANT': 50, 'SHOP': 100, 'COMPANY': 50, 
+                   'ENTERTAINMENT': 20, 'RESIDENTIAL': 50, 'INDUSTRIAL': 15}
         
-        # Calculate scores
-        scores = self.calculate_comprehensive_scores(poi_counts, city_traffic_df)
+        poi_normalized = {}
+        for key, value in poi_counts.items():
+            max_val = max_vals.get(key, 50)
+            poi_normalized[key] = min(1.0, value / max_val)
         
-        # Generate summary
+        # Traffic statistics
+        traffic_stats = {
+            'avg_congestion': city_traffic_df['congestion_ratio'].mean(),
+            'morning_congestion': city_traffic_df[
+                (city_traffic_df['hour_label'] >= 6) & 
+                (city_traffic_df['hour_label'] < 12)
+            ]['congestion_ratio'].mean(),
+            'evening_congestion': city_traffic_df[
+                (city_traffic_df['hour_label'] >= 18) & 
+                (city_traffic_df['hour_label'] < 22)
+            ]['congestion_ratio'].mean()
+        }
+        
+        zone_classification = self.identify_area_type(poi_normalized, traffic_stats)
+        lifestyle_insights = self.generate_lifestyle_insights(zone_classification, poi_normalized, traffic_stats, city_traffic_df)
+        comprehensive_scores = self.calculate_comprehensive_scores(poi_counts, city_traffic_df)
         summary = self.generate_summary(city_traffic_df, zone_classification)
+        
+        logger.info(f"✅ Classification: {zone_classification['primary']} ({zone_classification['vibe']})")
         
         return {
             'zone_classification': zone_classification,
+            'summary': summary,
             'lifestyle_insights': lifestyle_insights,
-            'scores': scores,
-            'summary': summary
+            'scores': comprehensive_scores,
+            'poi_breakdown': poi_counts,
+            'traffic_stats': {k: round(v, 3) for k, v in traffic_stats.items()}
         }
 
 
@@ -317,7 +458,9 @@ if __name__ == "__main__":
     # Mock traffic data
     city_traffic_df = pd.DataFrame({
         'location_name': ['Location A', 'Location B'],
-        'new_severity_logical': [1.5, 2.0]
+        'hour_label': [8, 9],
+        'congestion_ratio': [0.5, 0.6],
+        'new_severity_logical': ['LOW', 'MODERATE']
     })
     
     engine = InsightEngine()
