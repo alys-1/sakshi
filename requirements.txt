@@ -5,4 +5,8 @@ numpy==1.26.2
 scikit-learn==1.3.2
 joblib==1.3.2
 pydantic==2.5.0
-
+groq
+requests
+pydantic==2.5.0
+python-dotenv==1.0.0
+cors
