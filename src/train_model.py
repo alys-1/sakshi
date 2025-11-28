@@ -38,7 +38,7 @@ class ModelTrainer:
             'severity_encoded'
         ]
         
-    def train(self, traffic_path='data/traffic.csv', pois_path='data/pois.csv', 
+    def train(self, traffic_path='C:/PROJECT/ML Projects/Katalyst_TOMTOM/Katathon-Hackathon/data/traffic.csv', pois_path='C:/PROJECT/ML Projects/Katalyst_TOMTOM/Katathon-Hackathon/data/pois.csv', 
               test_size=0.2, random_state=42, tune_hyperparameters=True):
         """
         Train regression and classification models with cross-validation.

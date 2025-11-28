@@ -23,7 +23,12 @@ logger = logging.getLogger(__name__)
 class TrafficPredictor:
     """Main prediction class for traffic severity and speed."""
     
-    def __init__(self, model_dir='models'):
+    def __init__(self, model_dir=None):
+        # If no model_dir provided, use the parent directory's models folder
+        if model_dir is None:
+            project_root = Path(__file__).parent.parent
+            model_dir = str(project_root / 'models')
+        
         self.model_dir = model_dir
         self.preprocessor = DataPreprocessor()
         self.models = {}
@@ -39,8 +44,9 @@ class TrafficPredictor:
         logger.info("🔄 Loading models and preprocessor...")
         
         model_path = Path(self.model_dir) / 'traffic_predictor.pkl'
+        logger.info(f"   Looking for models at: {model_path.absolute()}")
         if not model_path.exists():
-            raise FileNotFoundError(f"Model file not found at {model_path}")
+            raise FileNotFoundError(f"Model file not found at {model_path.absolute()}")
         
         model_data = joblib.load(model_path)
         
