@@ -21,6 +21,8 @@ sys.path.insert(0, str(Path(__file__).parent / 'src'))
 
 from predict import TrafficPredictor
 from src.chatbot_engine import ChatbotEngine
+from src.reminder_scheduler import scheduler, Reminder, ReminderType, ReminderStatus
+from datetime import datetime, timedelta
 
 
 logging.basicConfig(level=logging.INFO)
@@ -71,6 +73,8 @@ async def lifespan(app: FastAPI):
     try:
         load_data()
         logger.info("API ready to serve predictions")
+        # Start the reminder scheduler
+        await scheduler.start()
     except Exception as e:
         logger.error(f"Failed to initialize: {e}")
         raise
@@ -79,6 +83,7 @@ async def lifespan(app: FastAPI):
     
     # Shutdown
     logger.info("Shutting down API...")
+    await scheduler.stop()
 
 
 app = FastAPI(
@@ -113,6 +118,23 @@ class ChatResponse(BaseModel):
     rf_prediction: dict
 
 
+class ReminderRequest(BaseModel):
+    message: str
+    recipient: str  # Phone number (with country code like +919876543210) or email
+    reminder_type: str  # "whatsapp", "email", or "both"
+    scheduled_time: str  # ISO format or relative like "2024-12-01T15:30:00" or can be parsed
+
+
+class ReminderResponse(BaseModel):
+    reminder_id: str
+    message: str
+    recipient: str
+    reminder_type: str
+    scheduled_time: str
+    status: str
+    created_at: str
+
+
 @app.get("/")
 async def root():
     """Root endpoint."""
@@ -122,6 +144,11 @@ async def root():
         "endpoints": {
             "/predict": "POST - Predict traffic for a location",
             "/chat": "POST - Conversational predictions with LLM",
+            "/reminders": "POST - Schedule a reminder (WhatsApp/Email)",
+            "/reminders": "GET - List all reminders",
+            "/reminders/{reminder_id}": "GET - Get a specific reminder",
+            "/reminders/{reminder_id}": "DELETE - Cancel/delete a reminder",
+            "/reminders/stats": "GET - Get reminder statistics",
             "/health": "GET - Health check",
             "/locations": "GET - List available locations",
             "/docs": "GET - Interactive API documentation"
@@ -238,6 +265,185 @@ async def chat_with_predictions(request: ChatRequest):
     except Exception as e:
         logger.error(f"Chat endpoint error: {e}")
         raise HTTPException(500, f"Internal error: {str(e)}")
+
+
+@app.post("/reminders", response_model=ReminderResponse)
+async def create_reminder(request: ReminderRequest):
+    """
+    📅 Schedule a reminder to be sent via WhatsApp, Email, or Both.
+    
+    Example request:
+    {
+      "message": "Meeting with team at 3 PM",
+      "recipient": "+919876543210",
+      "reminder_type": "whatsapp",
+      "scheduled_time": "2024-12-01T14:45:00"
+    }
+    
+    For "both" type, recipient format: "phone_number|email@example.com"
+    Example: "+919876543210|user@example.com"
+    """
+    try:
+        # Parse scheduled time
+        try:
+            scheduled_dt = datetime.fromisoformat(request.scheduled_time.replace('Z', '+00:00'))
+        except ValueError:
+            # Try parsing relative times like "in 30 minutes", "in 2 hours"
+            raise HTTPException(400, "Invalid time format. Use ISO format like '2024-12-01T15:30:00'")
+        
+        # Validate reminder type
+        try:
+            reminder_type_enum = ReminderType(request.reminder_type.lower())
+        except ValueError:
+            raise HTTPException(400, f"Invalid reminder_type. Must be 'whatsapp', 'email', or 'both'")
+        
+        # Validate scheduled time is in the future
+        if scheduled_dt <= datetime.now():
+            raise HTTPException(400, "Scheduled time must be in the future")
+        
+        # Create the reminder
+        reminder = scheduler.schedule_reminder(
+            message=request.message,
+            recipient=request.recipient,
+            reminder_type=reminder_type_enum,
+            scheduled_time=scheduled_dt
+        )
+        
+        logger.info(f"✅ Created reminder {reminder.id} for {scheduled_dt}")
+        
+        return ReminderResponse(
+            reminder_id=reminder.id,
+            message=reminder.message,
+            recipient=reminder.recipient,
+            reminder_type=reminder.reminder_type.value,
+            scheduled_time=reminder.scheduled_time.isoformat(),
+            status=reminder.status.value,
+            created_at=reminder.created_at.isoformat()
+        )
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error creating reminder: {e}")
+        raise HTTPException(500, f"Failed to create reminder: {str(e)}")
+
+
+@app.get("/reminders")
+async def list_reminders(
+    status: Optional[str] = None,
+    reminder_type: Optional[str] = None
+):
+    """
+    📋 List all reminders with optional filtering.
+    
+    Query parameters:
+    - status: Filter by status (pending, sent, failed, cancelled)
+    - reminder_type: Filter by type (whatsapp, email, both)
+    """
+    try:
+        status_filter = ReminderStatus(status) if status else None
+        type_filter = ReminderType(reminder_type) if reminder_type else None
+        
+        reminders = scheduler.list_reminders(status_filter, type_filter)
+        
+        return {
+            "reminders": [
+                {
+                    "reminder_id": r.id,
+                    "message": r.message,
+                    "recipient": r.recipient,
+                    "reminder_type": r.reminder_type.value,
+                    "scheduled_time": r.scheduled_time.isoformat(),
+                    "status": r.status.value,
+                    "created_at": r.created_at.isoformat(),
+                    "sent_at": r.sent_at.isoformat() if r.sent_at else None,
+                    "error_message": r.error_message
+                }
+                for r in reminders
+            ],
+            "count": len(reminders)
+        }
+    except ValueError as e:
+        raise HTTPException(400, f"Invalid filter value: {str(e)}")
+    except Exception as e:
+        logger.error(f"Error listing reminders: {e}")
+        raise HTTPException(500, f"Failed to list reminders: {str(e)}")
+
+
+@app.get("/reminders/stats")
+async def get_reminder_stats():
+    """📊 Get statistics about reminders."""
+    try:
+        stats = scheduler.get_stats()
+        return stats
+    except Exception as e:
+        logger.error(f"Error getting stats: {e}")
+        raise HTTPException(500, f"Failed to get stats: {str(e)}")
+
+
+@app.get("/reminders/{reminder_id}")
+async def get_reminder(reminder_id: str):
+    """🔍 Get details of a specific reminder."""
+    try:
+        reminder = scheduler.get_reminder(reminder_id)
+        
+        if not reminder:
+            raise HTTPException(404, f"Reminder {reminder_id} not found")
+        
+        return {
+            "reminder_id": reminder.id,
+            "message": reminder.message,
+            "recipient": reminder.recipient,
+            "reminder_type": reminder.reminder_type.value,
+            "scheduled_time": reminder.scheduled_time.isoformat(),
+            "status": reminder.status.value,
+            "created_at": reminder.created_at.isoformat(),
+            "sent_at": reminder.sent_at.isoformat() if reminder.sent_at else None,
+            "error_message": reminder.error_message,
+            "metadata": reminder.metadata
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting reminder: {e}")
+        raise HTTPException(500, f"Failed to get reminder: {str(e)}")
+
+
+@app.delete("/reminders/{reminder_id}")
+async def delete_reminder(reminder_id: str):
+    """🗑️ Cancel or delete a reminder."""
+    try:
+        reminder = scheduler.get_reminder(reminder_id)
+        
+        if not reminder:
+            raise HTTPException(404, f"Reminder {reminder_id} not found")
+        
+        # Try to cancel first if pending
+        if reminder.status == ReminderStatus.PENDING:
+            cancelled = scheduler.cancel_reminder(reminder_id)
+            if cancelled:
+                return {
+                    "message": "Reminder cancelled successfully",
+                    "reminder_id": reminder_id,
+                    "status": "cancelled"
+                }
+        
+        # Otherwise delete it
+        deleted = scheduler.delete_reminder(reminder_id)
+        if deleted:
+            return {
+                "message": "Reminder deleted successfully",
+                "reminder_id": reminder_id,
+                "status": "deleted"
+            }
+        
+        raise HTTPException(500, "Failed to delete reminder")
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error deleting reminder: {e}")
+        raise HTTPException(500, f"Failed to delete reminder: {str(e)}")
 
 
 if __name__ == "__main__":
