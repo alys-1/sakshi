@@ -27,10 +27,7 @@ wheels/
 models/*.pkl
 models/*.joblib
 
-# Data
-data/*.csv
-data/*.xlsx
-data/*.xls
+
 
 # IDE
 .vscode/
